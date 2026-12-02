@@ -1,0 +1,9 @@
+{
+  "horror": ["Lights Out", "Inner Sanctum", "Quiet Please", "The Hermit's Cave"],
+  "scifi": ["X Minus One", "Dimension X", "2000 Plus", "Escape"],
+  "detective": ["Sam Spade", "Philip Marlowe", "Yours Truly Johnny Dollar", "Nero Wolfe", "Richard Diamond"],
+  "police": ["Dragnet", "Gang Busters", "Broadway Is My Beat", "Calling All Cars"],
+  "comedy": ["Jack Benny", "Fibber McGee and Molly", "Burns and Allen", "Fred Allen"],
+  "drama": ["Lux Radio Theatre", "Cavalcade of America", "Screen Guild Theater"],
+  "mystery": ["The Shadow", "Suspense", "Mr Keen Tracer of Lost Persons", "The Whistler"]
+}
