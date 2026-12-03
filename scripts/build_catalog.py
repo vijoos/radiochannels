@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 MIN_S, MAX_S, MAX_ITEMS, MAX_EPS = 480, 3900, 100, 300
+BREAK_ITEMS = ["Old_Radio_Adverts_01", "RadioCommercialsShows"]
 LINK_CHECK = os.environ.get("SKIP_LINK_CHECK") != "1"
 UA = {"User-Agent": "RadioChannelsBuilder/2.0 (personal, non-commercial)"}
 DATE_RE = re.compile(r"(?<!\d)(\d{4}|\d{2})[-._](\d{2})[-._](\d{2})(?!\d)")
@@ -190,6 +191,22 @@ def check_links(catalog):
     return removed
 
 
+def station_breaks():
+    """Short old commercials / station breaks (10 s to 5 min) for the optional 'between episodes' setting."""
+    out, seen = [], set()
+    for ident in BREAK_ITEMS:
+        md = fetch("https://archive.org/metadata/" + ident) or {}
+        for f in md.get("files", []):
+            n = f.get("name", "")
+            d = secs(f.get("length"))
+            stem = n.rsplit(".", 1)[0]
+            if n.lower().endswith(".mp3") and 10 <= d <= 300 and stem not in seen and len(out) < 150:
+                seen.add(stem)
+                title = (f.get("title") or stem.rsplit("/", 1)[-1]).replace("_", " ").strip()[:60]
+                out.append({"s": "Station break", "t": title, "u": "https://archive.org/download/%s/%s" % (ident, urllib.parse.quote(n)), "d": d})
+    return out
+
+
 def candidates(configured):
     qs = urllib.parse.urlencode([("q", "collection:oldtimeradio"), ("fl[]", "identifier"), ("fl[]", "title"),
                                  ("fl[]", "downloads"), ("sort[]", "downloads desc"), ("rows", 100), ("output", "json")])
@@ -268,6 +285,7 @@ def main():
             time.sleep(0.3)
         lines += ["", "Channel total: %d episodes" % len(catalog[ch]), ""]
     dead = check_links(catalog) if LINK_CHECK else {}
+    breaks = station_breaks()
     total = sum(len(v) for v in catalog.values())
     head = ["# Catalog report", "",
             "Overall: %d episodes after link check (%d dead links removed). Air date parsed for %s, episode number for %s, "
@@ -278,13 +296,14 @@ def main():
     tail = ["## Dead links removed", ""] + (["- %s: %d" % kv for kv in dead.items()] or ["- none"])
     tail += ["", "## Sample parsed results (title | air date | episode no.)", ""]
     tail += ["- %s: %s" % (s, " ;; ".join(v)) for s, v in shown.items()]
+    tail += ["", "## Station breaks", "", "- %d short clips found (needs at least a few for the setting to do anything)" % len(breaks)]
     tail += ["", "## Filenames where no air date could be read (up to 3 per series)", ""]
     tail += ["- %s: %s" % (s, "; ".join(m)) for s, m in samples.items()]
     tail += ["", "## Popular items in the collection not on any channel yet", ""]
     tail += ["- " + x for x in candidates(configured)]
     out = {"built": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-           "meta": [{"key": k, "name": v["name"], "color": v["color"]} for k, v in cfg.items()],
-           "channels": catalog}
+           "meta": [{"key": k, "name": v["name"], "color": v["color"], "icon": v.get("icon", "radio")} for k, v in cfg.items()],
+           "breaks": breaks, "channels": catalog}
     os.makedirs("app/src/main/assets", exist_ok=True)
     for p in ("app/src/main/assets/catalog.json", "catalog.json"):
         with open(p, "w") as f:

@@ -1,10 +1,10 @@
 {
-  "mystery": {"name": "Mystery", "color": "#8B7CF6", "series": ["The Shadow", "Suspense", "Mr Keen Tracer of Lost Persons", "The Whistler"]},
-  "horror": {"name": "Horror", "color": "#FF5A4F", "series": ["Lights Out", "Inner Sanctum", "Quiet Please", "The Hermit's Cave"]},
-  "comedy": {"name": "Comedy", "color": "#F5B83D", "series": ["Jack Benny", "Fibber McGee and Molly", "Burns and Allen", "Fred Allen"]},
-  "drama": {"name": "Drama", "color": "#3FB984", "series": [{"series": "Lux Radio Theatre", "also": ["Lux Radio Theater"]}, "Cavalcade of America", "Screen Guild Theater"]},
-  "scifi": {"name": "Sci-Fi", "color": "#38BDF8", "series": [{"series": "X Minus One", "also": ["XMinus1"]}, "Dimension X", "2000 Plus", "Escape"]},
-  "police": {"name": "Police", "color": "#7C9CC4", "series": ["Dragnet", "Gang Busters", "Broadway Is My Beat", "Calling All Cars"]},
-  "detective": {"name": "Detective", "color": "#C08A5A", "series": ["Sam Spade", "Philip Marlowe", "Yours Truly Johnny Dollar", "Nero Wolfe", "Richard Diamond"]},
-  "western": {"name": "Western", "color": "#FF8A3D", "series": ["Gunsmoke", "Have Gun Will Travel", "The Six Shooter", "Tales of the Texas Rangers", "Frontier Gentleman", "Fort Laramie", "Hopalong Cassidy"]}
+  "mystery": {"name": "Mystery", "color": "#8B7CF6", "series": ["The Shadow", "Suspense", "Mr Keen Tracer of Lost Persons", "The Whistler"], "icon": "mystery"},
+  "horror": {"name": "Horror", "color": "#FF5A4F", "series": ["Lights Out", "Inner Sanctum", "Quiet Please", "The Hermit's Cave"], "icon": "horror"},
+  "comedy": {"name": "Comedy", "color": "#F5B83D", "series": ["Jack Benny", "Fibber McGee and Molly", "Burns and Allen", "Fred Allen"], "icon": "comedy"},
+  "drama": {"name": "Drama", "color": "#3FB984", "series": [{"series": "Lux Radio Theatre", "also": ["Lux Radio Theater"]}, "Cavalcade of America", "Screen Guild Theater"], "icon": "drama"},
+  "scifi": {"name": "Sci-Fi", "color": "#38BDF8", "series": [{"series": "X Minus One", "also": ["XMinus1"]}, "Dimension X", "2000 Plus", "Escape"], "icon": "scifi"},
+  "police": {"name": "Police", "color": "#7C9CC4", "series": ["Dragnet", "Gang Busters", "Broadway Is My Beat", "Calling All Cars"], "icon": "police"},
+  "detective": {"name": "Detective", "color": "#C08A5A", "series": ["Sam Spade", "Philip Marlowe", "Yours Truly Johnny Dollar", "Nero Wolfe", "Richard Diamond"], "icon": "detective"},
+  "western": {"name": "Western", "color": "#FF8A3D", "series": ["Gunsmoke", "Have Gun Will Travel", "The Six Shooter", "Tales of the Texas Rangers", "Frontier Gentleman", "Fort Laramie", "Hopalong Cassidy"], "icon": "western"}
 }
