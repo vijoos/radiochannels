@@ -5,20 +5,21 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -28,11 +29,19 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.Random
 import java.util.concurrent.Executor
+
+/** The build workflow replaces REPO_PLACEHOLDER with owner/repo/branch. Works only if the repo is public. */
+const val CATALOG_URL = "https://raw.githubusercontent.com/REPO_PLACEHOLDER/catalog.json"
 
 data class Ep(val series: String, val title: String, val url: String, val dur: Long, val date: String?, val no: Int)
 
@@ -45,6 +54,7 @@ class Schedule(val eps: List<Ep>) {
     private val total: Long = eps.fold(0L) { a, e -> a + e.dur }
 
     fun locate(nowSec: Long): Pair<Int, Long> {
+        if (total <= 0) return Pair(0, 0L)
         var t = Math.floorMod(nowSec - EPOCH, total)
         for ((i, e) in eps.withIndex()) {
             if (t < e.dur) return Pair(i, t)
@@ -114,8 +124,10 @@ class PlayIcon(ctx: Context) : View(ctx) {
 class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val exec = Executor { main.post(it) }
+    private val prefs by lazy { getSharedPreferences("rc", MODE_PRIVATE) }
     private var ctl: MediaController? = null
     private val sched = HashMap<String, Schedule>()
+    private val favs = ArrayList<Ep>()
     private var cur: Schedule? = null
     private var next = 0
     private var curDurMs = 0L
@@ -130,7 +142,7 @@ class MainActivity : Activity() {
     private val MUTED = 0xFF9A9CA3.toInt()
     private val DARK = 0xFF1A0A09.toInt()
 
-    private val chans = listOf(
+    private var chans: List<Ch> = listOf(
         Ch("mystery", "Mystery", 0xFF8B7CF6.toInt()),
         Ch("horror", "Horror", 0xFFFF5A4F.toInt()),
         Ch("comedy", "Comedy", 0xFFF5B83D.toInt()),
@@ -139,10 +151,13 @@ class MainActivity : Activity() {
         Ch("police", "Police", 0xFF7C9CC4.toInt()),
         Ch("detective", "Detective", 0xFFC08A5A.toInt())
     )
+    private val favCh = Ch("fav", "Saved", 0xFFF472B6.toInt())
     private lateinit var sel: Ch
     private lateinit var disp: Typeface
     private val tiles = HashMap<String, TextView>()
+    private lateinit var frame: FrameLayout
     private lateinit var root: ScrollView
+    private lateinit var guide: ScrollView
     private lateinit var card: LinearLayout
     private lateinit var live: TextView
     private lateinit var labelTv: TextView
@@ -152,6 +167,7 @@ class MainActivity : Activity() {
     private lateinit var tLeft: TextView
     private lateinit var tRight: TextView
     private lateinit var sleepChip: TextView
+    private lateinit var favChip: TextView
     private lateinit var nextSeries: TextView
     private lateinit var nextWhen: TextView
     private lateinit var bar: Bar
@@ -172,11 +188,12 @@ class MainActivity : Activity() {
             curDurMs = (x?.getLong("d", 0L) ?: 0L) * 1000
             val parts = ArrayList<String>()
             val a = x?.getString("a")
-            if (a != null) parts.add("Aired " + fmtDate(a))
+            if (a != null && a.isNotEmpty()) parts.add("Aired " + fmtDate(a))
             val n = x?.getInt("n", -1) ?: -1
             if (n >= 0) parts.add("Episode $n")
             metaTv.text = parts.joinToString("  ·  ")
             metaTv.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
+            updateFav()
             refresh()
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) { refresh() }
@@ -185,7 +202,7 @@ class MainActivity : Activity() {
                 ctl?.pause()
                 sleepEnd = false
                 sleepI = 0
-                sleepChip.text = "Sleep: off"
+                sleepChip.text = "Sleep off"
             }
             topUp()
         }
@@ -197,13 +214,17 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         disp = try { Typeface.createFromAsset(assets, "fonts/Limelight-Regular.ttf") } catch (e: Exception) { Typeface.SERIF }
         loadCatalog()
-        val last = getSharedPreferences("rc", MODE_PRIVATE).getString("last", null)
-        sel = chans.firstOrNull { it.key == last && sched.containsKey(it.key) }
+        loadFavs()
+        refreshCatalog()
+        val last = prefs.getString("last", null)
+        sel = allChans().firstOrNull { it.key == last && (sched.containsKey(it.key) || it.key == "fav") }
             ?: chans.firstOrNull { sched.containsKey(it.key) } ?: chans[0]
         buildUi()
         applyTheme(sel)
@@ -214,7 +235,7 @@ class MainActivity : Activity() {
             ctl = c
             c.addListener(listener)
             val lab = c.currentMediaItem?.mediaMetadata?.albumTitle?.toString()
-            chans.firstOrNull { it.name == lab }?.let { applyTheme(it); if (c.isPlaying) tune(it) }
+            allChans().firstOrNull { it.name == lab }?.let { applyTheme(it); if (c.isPlaying) tune(it, false) }
             refresh()
         }, exec)
     }
@@ -227,24 +248,114 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (guide.visibility == View.VISIBLE) guide.visibility = View.GONE else super.onBackPressed()
+    }
+
+    // ---------- catalog and favourites ----------
+
+    private fun allChans(): List<Ch> = chans + favCh
+
+    private fun builtOf(t: String): String = try { JSONObject(t).optString("built", "") } catch (e: Exception) { "" }
+
+    private fun readCatalogText(): String {
+        val bundled = assets.open("catalog.json").bufferedReader().use { it.readText() }
+        val f = File(filesDir, "catalog.json")
+        if (f.exists()) {
+            try {
+                val t = f.readText()
+                if (builtOf(t) > builtOf(bundled)) return t
+            } catch (e: Exception) { }
+        }
+        return bundled
+    }
+
+    private fun epFrom(o: JSONObject): Ep {
+        val d = o.optString("a", "")
+        return Ep(o.getString("s"), o.getString("t"), o.getString("u"), o.getLong("d"),
+            if (d.isEmpty()) null else d, o.optInt("n", -1))
+    }
+
     private fun loadCatalog() {
         try {
-            val txt = assets.open("catalog.json").bufferedReader().use { it.readText() }
-            val root = JSONObject(txt).getJSONObject("channels")
-            for (c in chans) {
-                val a = root.optJSONArray(c.key) ?: continue
-                val l = ArrayList<Ep>()
-                for (i in 0 until a.length()) {
-                    val o = a.getJSONObject(i)
-                    val d = o.optString("a", "")
-                    l.add(Ep(o.getString("s"), o.getString("t"), o.getString("u"), o.getLong("d"),
-                        if (d.isEmpty()) null else d, o.optInt("n", -1)))
+            val js = JSONObject(readCatalogText())
+            val meta = js.optJSONArray("meta")
+            if (meta != null && meta.length() > 0) {
+                chans = (0 until meta.length()).map { i ->
+                    val o = meta.getJSONObject(i)
+                    Ch(o.getString("key"), o.getString("name"), Color.parseColor(o.getString("color")))
                 }
+            }
+            val channels = js.getJSONObject("channels")
+            for (c in chans) {
+                val a = channels.optJSONArray(c.key) ?: continue
+                val l = ArrayList<Ep>()
+                for (i in 0 until a.length()) l.add(epFrom(a.getJSONObject(i)))
                 if (l.isNotEmpty()) sched[c.key] = Schedule.build(c.key, l)
             }
         } catch (e: Exception) {
             loadError = e.message
         }
+    }
+
+    /** Downloads the newest catalog in the background; it is used from the next launch. */
+    private fun refreshCatalog() {
+        if (CATALOG_URL.contains("REPO_" + "PLACEHOLDER")) return
+        Thread {
+            try {
+                val c = URL(CATALOG_URL).openConnection() as HttpURLConnection
+                c.connectTimeout = 10000
+                c.readTimeout = 30000
+                if (c.responseCode == 200) {
+                    val t = c.inputStream.bufferedReader().use { it.readText() }
+                    JSONObject(t).getJSONObject("channels")
+                    File(filesDir, "catalog.json").writeText(t)
+                }
+            } catch (e: Exception) { }
+        }.start()
+    }
+
+    private fun loadFavs() {
+        try {
+            val a = JSONArray(prefs.getString("favs", "[]"))
+            for (i in 0 until a.length()) favs.add(epFrom(a.getJSONObject(i)))
+        } catch (e: Exception) { }
+    }
+
+    private fun saveFavs() {
+        val a = JSONArray()
+        for (e in favs) {
+            a.put(JSONObject().put("s", e.series).put("t", e.title).put("u", e.url)
+                .put("d", e.dur).put("a", e.date ?: "").put("n", e.no))
+        }
+        prefs.edit().putString("favs", a.toString()).apply()
+    }
+
+    private fun currentEp(): Ep? {
+        val c = ctl ?: return null
+        val mi = c.currentMediaItem ?: return null
+        val m = mi.mediaMetadata
+        val x = m.extras
+        val u = mi.localConfiguration?.uri?.toString() ?: return null
+        val d = x?.getString("a")
+        return Ep(m.artist?.toString() ?: "", m.title?.toString() ?: "", u, x?.getLong("d", 0L) ?: 0L,
+            if (d.isNullOrEmpty()) null else d, x?.getInt("n", -1) ?: -1)
+    }
+
+    private fun toggleFav() {
+        val e = currentEp() ?: return
+        val i = favs.indexOfFirst { it.url == e.url }
+        if (i >= 0) favs.removeAt(i) else favs.add(e)
+        saveFavs()
+        updateFav()
+    }
+
+    private fun updateFav() {
+        val u = currentEp()?.url
+        val saved = u != null && favs.any { it.url == u }
+        favChip.text = if (saved) "Saved" else "Save"
+        favChip.setTextColor(if (saved) sel.color else TEXT)
     }
 
     // ---------- playback ----------
@@ -272,13 +383,30 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun tune(c: Ch) {
-        val s = sched[c.key]
+    private fun staticBurst() {
+        try {
+            val f = File(cacheDir, "static.wav")
+            if (!f.exists()) assets.open("static.wav").use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+            val mp = MediaPlayer()
+            mp.setDataSource(f.absolutePath)
+            mp.setVolume(0.45f, 0.45f)
+            mp.setOnCompletionListener { it.release() }
+            mp.prepare()
+            mp.start()
+        } catch (e: Exception) { }
+    }
+
+    private fun tune(c: Ch, fx: Boolean = true) {
+        val s = if (c.key == "fav") (if (favs.isEmpty()) null else Schedule.build("fav", favs)) else sched[c.key]
         val ct = ctl
         applyTheme(c)
-        if (s == null) { epTv.text = "No episodes for ${c.name}. Check catalog_report.md."; return }
+        if (s == null) {
+            epTv.text = if (c.key == "fav") "Nothing saved yet. Tap Save while an episode plays." else "No episodes for ${c.name}. Check catalog_report.md."
+            return
+        }
         if (ct == null) { epTv.text = "Player is starting, try again in a moment."; return }
-        getSharedPreferences("rc", MODE_PRIVATE).edit().putString("last", c.key).apply()
+        prefs.edit().putString("last", c.key).apply()
+        if (fx) staticBurst()
         val (i, off) = s.locate(System.currentTimeMillis() / 1000)
         cur = s
         val n = minOf(20, s.eps.size)
@@ -308,9 +436,9 @@ class MainActivity : Activity() {
         val m = sleepOpts[sleepI]
         sleepEnd = m == -1
         sleepChip.text = when {
-            m == 0 -> "Sleep: off"
-            m == -1 -> "Sleep: end of episode"
-            else -> "Sleep: $m min"
+            m == 0 -> "Sleep off"
+            m == -1 -> "Sleep end"
+            else -> "Sleep ${m}m"
         }
         if (m > 0) main.postDelayed(sleepRun, m * 60_000L)
     }
@@ -344,8 +472,11 @@ class MainActivity : Activity() {
     }
 
     private fun fmtDate(iso: String): String = try {
-        val d = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso)
-        SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(d!!)
+        when (iso.length) {
+            4 -> iso
+            7 -> SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(SimpleDateFormat("yyyy-MM", Locale.US).parse(iso)!!)
+            else -> SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso)!!)
+        }
     } catch (e: Exception) { iso }
 
     // ---------- look ----------
@@ -391,19 +522,18 @@ class MainActivity : Activity() {
 
     private fun chip(txt: String, onClick: () -> Unit) = TextView(this).apply {
         text = txt
-        textSize = 13f
+        textSize = 12f
+        maxLines = 1
         gravity = Gravity.CENTER
         setTextColor(TEXT)
-        setPadding(dp(6), dp(14), dp(6), dp(14))
+        setPadding(dp(2), dp(14), dp(2), dp(14))
         background = rr(0xFF212328.toInt(), 16)
         setOnClickListener { onClick() }
     }
 
     private fun styleTile(t: TextView, c: Ch, on: Boolean) {
-        val s = SpannableString("●  " + c.name)
-        s.setSpan(ForegroundColorSpan(if (on) DARK else c.color), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        t.text = s
-        t.setTextColor(if (on) DARK else TEXT)
+        t.text = c.name
+        t.setTextColor(if (on) DARK else c.color)
         t.background = if (on) rr(c.color, 16) else rr(SURF, 16, 0xFF2A2C31.toInt())
         glow(t, c.color, if (on) 10 else 0)
     }
@@ -417,7 +547,7 @@ class MainActivity : Activity() {
             setGradientRadius(dp(440).toFloat())
             setColors(intArrayOf((c.color and 0x00FFFFFF) or 0x4D000000, BG))
         }
-        for (ch in chans) styleTile(tiles[ch.key]!!, ch, ch.key == c.key)
+        for (ch in allChans()) styleTile(tiles[ch.key]!!, ch, ch.key == c.key)
         live.setTextColor(c.color)
         live.setShadowLayer(dp(8).toFloat(), 0f, 0f, glowCol)
         labelTv.setTextColor(c.color)
@@ -427,6 +557,7 @@ class MainActivity : Activity() {
         playBg.setColor(c.color)
         glow(play, c.color, 14)
         glow(card, c.color, 14)
+        updateFav()
         if ((ctl?.mediaItemCount ?: 0) == 0) {
             labelTv.text = "TAP PLAY TO TUNE IN"
             titleTv.text = c.name
@@ -435,10 +566,56 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showGuide() {
+        val g = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(30), dp(24), dp(28))
+        }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(tv("Programme guide", 18f, TEXT).apply { typeface = Typeface.DEFAULT_BOLD }, lp(0, -2, 0, 1f))
+        top.addView(tv("Close", 12f, TEXT).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            background = rr(0xFF1D1E22.toInt(), 20)
+            setOnClickListener { guide.visibility = View.GONE }
+        })
+        g.addView(top, lp(-1, -2))
+        g.addView(tv("Tap a channel name to tune in. Times follow each channel's schedule.", 12f, MUTED), lp(-1, -2, 6))
+        val tf = SimpleDateFormat("h:mm a", Locale.getDefault())
+        val now = System.currentTimeMillis() / 1000
+        for (c in chans) {
+            val s = sched[c.key] ?: continue
+            val (i, off) = s.locate(now)
+            g.addView(tv(c.name.uppercase(), 13f, c.color).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.1f
+                setPadding(0, dp(10), 0, dp(6))
+                setOnClickListener { guide.visibility = View.GONE; tune(c) }
+            }, lp(-1, -2, 16))
+            var t = (now - off) * 1000
+            for (k in 0 until minOf(4, s.eps.size)) {
+                val e = s.eps[(i + k) % s.eps.size]
+                val row = LinearLayout(this)
+                row.addView(tv(if (k == 0) "NOW" else tf.format(Date(t)), 12f, if (k == 0) c.color else MUTED)
+                    .apply { typeface = Typeface.DEFAULT_BOLD }, lp(dp(72), -2))
+                val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                info.addView(tv(e.series, 15f, TEXT).apply { typeface = disp })
+                info.addView(tv(e.title, 13f, MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                row.addView(info, lp(0, -2, 0, 1f))
+                g.addView(row, lp(-1, -2, 8))
+                t += e.dur * 1000
+            }
+        }
+        guide.removeAllViews()
+        guide.addView(g, ViewGroup.LayoutParams(-1, -2))
+        guide.scrollTo(0, 0)
+        guide.visibility = View.VISIBLE
+    }
+
     private fun buildUi() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(30), dp(24), dp(20))
+            setPadding(dp(24), dp(30), dp(24), dp(24))
             clipChildren = false
             clipToPadding = false
         }
@@ -446,11 +623,24 @@ class MainActivity : Activity() {
             isFillViewport = true
             clipChildren = false
             clipToPadding = false
+            fitsSystemWindows = true
             addView(col, ViewGroup.LayoutParams(-1, -1))
+        }
+        guide = ScrollView(this).apply {
+            setBackgroundColor(BG)
+            fitsSystemWindows = true
+            visibility = View.GONE
+            isClickable = true
         }
 
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(tv("Radio Channels", 18f, TEXT).apply { typeface = Typeface.DEFAULT_BOLD }, lp(0, -2, 0, 1f))
+        head.addView(tv("Guide", 12f, TEXT).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            background = rr(0xFF1D1E22.toInt(), 20)
+            setOnClickListener { showGuide() }
+        }, lp(-2, -2).apply { rightMargin = dp(8) })
         live = tv("● LIVE", 12f, TEXT).apply {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(12), dp(6), dp(12), dp(6))
@@ -464,17 +654,19 @@ class MainActivity : Activity() {
             items.forEachIndexed { i, c ->
                 val t = TextView(this).apply {
                     gravity = Gravity.CENTER
-                    textSize = 13f
+                    textSize = 12f
+                    maxLines = 1
                     typeface = Typeface.DEFAULT_BOLD
                     setOnClickListener { tune(c) }
                 }
                 tiles[c.key] = t
-                r.addView(t, lp(0, dp(54), 0, 1f).apply { if (i > 0) leftMargin = dp(8) })
+                r.addView(t, lp(0, dp(50), 0, 1f).apply { if (i > 0) leftMargin = dp(8) })
             }
             col.addView(r, lp(-1, -2, top))
         }
-        row(chans.subList(0, 4), 18)
-        row(chans.subList(4, 7), 8)
+        val all = allChans()
+        val cols = if (all.size <= 4) all.size else (all.size + 1) / 2
+        all.chunked(cols).forEachIndexed { ri, group -> row(group, if (ri == 0) 18 else 8) }
 
         card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -513,10 +705,11 @@ class MainActivity : Activity() {
         controls.addView(circle("+15") { skip(15000) }.apply { contentDescription = "Forward 15 seconds" }, lp(dp(60), dp(60)))
         card.addView(controls, lp(-1, -2, 22))
 
+        favChip = chip("Save") { toggleFav() }
+        sleepChip = chip("Sleep off") { cycleSleep() }
         val chips = LinearLayout(this)
-        sleepChip = chip("Sleep: off") { cycleSleep() }
-        chips.addView(chip("Restart episode") { ctl?.seekTo(0) }, lp(0, -2, 0, 1f))
-        chips.addView(sleepChip, lp(0, -2, 0, 1f).apply { leftMargin = dp(10) })
+        listOf(favChip, chip("Restart") { ctl?.seekTo(0) }, chip("Next") { ctl?.seekToNextMediaItem() }, sleepChip)
+            .forEachIndexed { i, v -> chips.addView(v, lp(0, -2, 0, 1f).apply { if (i > 0) leftMargin = dp(8) }) }
         card.addView(chips, lp(-1, -2, 22))
         col.addView(card, lp(-1, 0, 18, 1f))
 
@@ -529,6 +722,9 @@ class MainActivity : Activity() {
         up.addView(nextWhen)
         col.addView(up, lp(-1, -2, 16))
 
-        setContentView(root)
+        frame = FrameLayout(this)
+        frame.addView(root, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(guide, FrameLayout.LayoutParams(-1, -1))
+        setContentView(frame)
     }
 }
